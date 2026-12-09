@@ -21,6 +21,17 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     };
     let mut notes = Vec::new();
 
+    // A caller that builds only from its own images (`strict_images`) can use only the lines
+    // `images` maps; the go and toolchain lines are minimums, so a newer usable line builds them.
+    let usable: Vec<Line> = LINES
+        .iter()
+        .copied()
+        .filter(|l| {
+            !opts.strict_images || opts.images.contains_key(&format!("golang:{}.{}", l.0, l.1))
+        })
+        .collect();
+    let newest = usable.first().copied().unwrap_or(NEWEST);
+
     // The toolchain line wins over the go line; an older go line builds with the newest Go.
     let asked = tool_version(src, &["go", "golang"])
         .or_else(|| {
@@ -36,9 +47,9 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         None => {
             notes.push(format!(
                 "Go {}.{}, the newest (no version named).",
-                NEWEST.0, NEWEST.1
+                newest.0, newest.1
             ));
-            NEWEST
+            newest
         }
         Some((req, from)) => {
             let minor = req
@@ -48,16 +59,31 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
                 .and_then(|m| m.parse::<u64>().ok());
             match minor {
                 Some(m) if LINES.contains(&(1, m)) => {
-                    notes.push(format!("Go 1.{m} from {from} (\"{req}\")."));
-                    (1, m)
+                    // The oldest usable line at or above the one asked for (usable is newest
+                    // first); none means the plan names the line asked for, which a strict
+                    // caller then refuses.
+                    let chosen = usable.iter().rev().copied().find(|l| l.1 >= m);
+                    match chosen {
+                        Some(l) if l.1 > m => {
+                            notes.push(format!(
+                                "Go 1.{m} from {from} (\"{req}\") is not available here; Go {}.{} builds it (Go builds older modules with a newer toolchain).",
+                                l.0, l.1
+                            ));
+                            l
+                        }
+                        _ => {
+                            notes.push(format!("Go 1.{m} from {from} (\"{req}\")."));
+                            (1, m)
+                        }
+                    }
                 }
                 // Go builds older modules with a newer toolchain.
                 Some(m) if m < LINES[LINES.len() - 1].1 => {
                     notes.push(format!(
                         "Go \"{req}\" from {from} is older than any supported image; Go {}.{} builds it.",
-                        NEWEST.0, NEWEST.1
+                        newest.0, newest.1
                     ));
-                    NEWEST
+                    newest
                 }
                 _ => {
                     return Err(Error::Unsupported(format!(
@@ -327,6 +353,41 @@ mod tests {
             .file("go.mod", "module x\ngo 1.40\n")
             .file("main.go", "package main\n");
         assert!(p(&s).is_err());
+    }
+
+    #[test]
+    fn strict_images_use_a_mapped_line() {
+        let opts = Options {
+            strict_images: true,
+            images: ["golang:1.25", "golang:1.26", "debian:trixie-slim"]
+                .iter()
+                .map(|i| (i.to_string(), format!("mirror/{i}")))
+                .collect(),
+            ..Options::default()
+        };
+        let v = |gomod: &str| {
+            let s = MemSource::new()
+                .file("go.mod", gomod)
+                .file("main.go", "package main\n");
+            crate::plan(&s, &opts).map(|p| p.runtime.version)
+        };
+        assert_eq!(v("module x\ngo 1.23\n"), Ok("1.25".into()));
+        assert_eq!(v("module x\ngo 1.26.1\n"), Ok("1.26".into()));
+        assert_eq!(v("module x\n"), Ok("1.26".into()));
+        assert_eq!(v("module x\ngo 1.16\n"), Ok("1.26".into()));
+        assert_eq!(
+            v("module x\ngo 1.21\ntoolchain go1.25.3\n"),
+            Ok("1.25".into())
+        );
+        assert!(matches!(
+            v("module x\ngo 1.27\n"),
+            Err(Error::Unsupported(_))
+        ));
+        // Without strict images every line stays usable.
+        let s = MemSource::new()
+            .file("go.mod", "module x\ngo 1.23\n")
+            .file("main.go", "package main\n");
+        assert_eq!(p(&s).unwrap().unwrap().runtime.version, "1.23");
     }
 
     #[test]
