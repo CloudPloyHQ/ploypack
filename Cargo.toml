@@ -1,0 +1,15 @@
+[package]
+name = "ploypack"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Detects how to build an app from its source and writes a plain, readable Dockerfile for it."
+repository = "https://github.com/CloudPloyHQ/ploypack"
+keywords = ["docker", "dockerfile", "build", "deploy", "buildpack"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+
+[dependencies]
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

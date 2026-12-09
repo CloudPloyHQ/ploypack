@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  e2e:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build
+      - name: Railpack examples (MIT) as a test corpus
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/railwayapp/railpack.git /tmp/rp
+          git -C /tmp/rp sparse-checkout set examples
+      - name: Build, run and check every Node.js and Bun example ploypack plans
+        run: |
+          apps=()
+          for d in /tmp/rp/examples/node-* /tmp/rp/examples/bun-*; do
+            target/debug/ploypack plan "$d" >/dev/null 2>&1 && apps+=("$d")
+          done
+          python3 e2e/run.py target/debug/ploypack "${apps[@]}"
