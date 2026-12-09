@@ -1,0 +1,28 @@
+# Railpack examples (github.com/railwayapp/railpack/tree/main/examples, MIT) that ploypack
+# builds, runs and checks in CI. Not listed: examples that pin an exact patch version
+# (ploypack uses the newest patch of each major), static SPAs, browser automation
+# (Playwright, Puppeteer), Bun with Node side by side, and monorepo tools (Nx, Turborepo+pnpm).
+node-astro-server
+node-bun-bunfig
+node-bun-no-deps
+node-cra
+node-latest-npm-native-deps
+node-latest-pnpm-mise-native-deps
+node-lts-npm-native-deps
+node-next
+node-npm-workspaces
+node-nuxt
+node-oldest
+node-pnpm-node-gyp-compatibility
+node-prisma
+node-remix
+node-tanstack-start
+node-turborepo
+node-version-precedence
+node-vite-react-router-ssr
+node-yarn-1
+node-yarn-2-node-linker
+node-yarn-3
+node-yarn-4
+node-yarn-4-pnpm-linker
+node-yarn-workspaces

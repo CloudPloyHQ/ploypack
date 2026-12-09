@@ -28,10 +28,11 @@ jobs:
         run: |
           git clone -q --depth 1 --filter=blob:none --sparse https://github.com/railwayapp/railpack.git /tmp/rp
           git -C /tmp/rp sparse-checkout set examples
-      - name: Build, run and check every Node.js and Bun example ploypack plans
+      - name: Build, run and check the listed examples
         run: |
           apps=()
-          for d in /tmp/rp/examples/node-* /tmp/rp/examples/bun-*; do
-            target/debug/ploypack plan "$d" >/dev/null 2>&1 && apps+=("$d")
-          done
+          while read -r name; do
+            case "$name" in ''|'#'*) continue;; esac
+            apps+=("/tmp/rp/examples/$name")
+          done < e2e/railpack-examples.txt
           python3 e2e/run.py target/debug/ploypack "${apps[@]}"
