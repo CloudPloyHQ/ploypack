@@ -14,7 +14,12 @@ pub trait Source {
     /// The UTF-8 contents of the file at `path`, or `None` when it is missing, a folder, a
     /// symlink, too large or not UTF-8.
     fn read(&self, path: &str) -> Option<String>;
+    /// The names in folder `dir` (`""` is the app root), sorted, folders ending in `/`.
+    /// Symlinks and names that are not UTF-8 are left out; at most [`MAX_LIST`] entries.
+    fn list(&self, dir: &str) -> Vec<String>;
 }
+
+pub const MAX_LIST: usize = 2000;
 
 /// A folder on disk. Symlinks are never followed, so a repository cannot point detection at
 /// files outside itself.
@@ -45,6 +50,35 @@ impl DirSource {
 }
 
 impl Source for DirSource {
+    fn list(&self, dir: &str) -> Vec<String> {
+        let at = if dir.is_empty() {
+            Some(self.root.clone())
+        } else {
+            self.resolve(dir)
+        };
+        let Some(Ok(rd)) = at.map(std::fs::read_dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = rd
+            .filter_map(Result::ok)
+            .take(MAX_LIST)
+            .filter_map(|e| {
+                let ft = e.file_type().ok()?;
+                if ft.is_symlink() {
+                    return None;
+                }
+                let name = e.file_name().into_string().ok()?;
+                Some(if ft.is_dir() {
+                    format!("{name}/")
+                } else {
+                    name
+                })
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     fn exists(&self, path: &str) -> bool {
         self.resolve(path).is_some()
     }
@@ -84,6 +118,27 @@ impl MemSource {
 }
 
 impl Source for MemSource {
+    fn list(&self, dir: &str) -> Vec<String> {
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", dir.trim_end_matches('/'))
+        };
+        let mut out: Vec<String> = self
+            .files
+            .keys()
+            .filter_map(|k| k.strip_prefix(&prefix))
+            .filter(|rest| !rest.is_empty())
+            .map(|rest| match rest.split_once('/') {
+                Some((d, _)) => format!("{d}/"),
+                None => rest.to_owned(),
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     fn exists(&self, path: &str) -> bool {
         self.files.contains_key(path) || self.files.contains_key(&format!("{path}/"))
     }
@@ -96,6 +151,18 @@ impl Source for MemSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mem_source_lists_folders() {
+        let s = MemSource::new()
+            .file("a.txt", "")
+            .file("cmd/x/main.go", "")
+            .file("cmd/y/main.go", "")
+            .dir("empty");
+        assert_eq!(s.list(""), ["a.txt", "cmd/", "empty/"]);
+        assert_eq!(s.list("cmd"), ["x/", "y/"]);
+        assert!(s.list("empty").is_empty());
+    }
 
     #[test]
     fn dir_source_refuses_escapes_and_symlinks() {
@@ -112,6 +179,8 @@ mod tests {
         assert_eq!(s.read("/etc/hosts"), None);
         assert_eq!(s.read(".nvmrc"), None);
         assert!(!s.exists(".nvmrc"));
+        assert_eq!(s.list(""), ["package.json"]);
+        assert!(s.list("../").is_empty());
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

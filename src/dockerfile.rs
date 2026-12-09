@@ -9,6 +9,7 @@ use crate::{Options, VERSION};
 
 /// The Dockerfile for `plan`. Images are mapped through `opts.images`.
 pub fn dockerfile(plan: &Plan, opts: &Options) -> String {
+    let img = |name: &String| opts.images.get(name).unwrap_or(name).clone();
     let mut out = String::new();
     let mut line = |s: &str| {
         out.push_str(s);
@@ -23,12 +24,21 @@ pub fn dockerfile(plan: &Plan, opts: &Options) -> String {
         line(&format!("# {}", one_line(n)));
     }
     line("");
-    let image = opts
-        .images
-        .get(&plan.base_image)
-        .unwrap_or(&plan.base_image);
-    line(&format!("FROM {image}"));
+    let staged = plan.runtime_stage.is_some();
+    line(&format!(
+        "FROM {}{}",
+        img(&plan.base_image),
+        if staged { " AS build" } else { "" }
+    ));
     line("WORKDIR /app");
+    for t in &plan.tools {
+        line(&format!(
+            "COPY --from={} {} {}",
+            img(&t.image),
+            t.from,
+            t.to
+        ));
+    }
     if !plan.env.is_empty() {
         line(&env(&plan.env));
     }
@@ -36,7 +46,7 @@ pub fn dockerfile(plan: &Plan, opts: &Options) -> String {
         line(&format!("RUN {s}"));
     }
     line("");
-    let partial = !plan.install.copy.is_empty();
+    let partial = !plan.install.is_empty() && !plan.install.copy.is_empty();
     if partial {
         let (dirs, files): (Vec<&String>, Vec<&String>) =
             plan.install.copy.iter().partition(|f| f.ends_with('/'));
@@ -48,12 +58,13 @@ pub fn dockerfile(plan: &Plan, opts: &Options) -> String {
             let d = d.trim_end_matches('/');
             line(&format!("COPY {d} ./{d}"));
         }
+        line(&run(&plan.install, opts));
+        line("COPY . .");
     } else {
         line("COPY . .");
-    }
-    line(&run(&plan.install, opts));
-    if partial {
-        line("COPY . .");
+        if !plan.install.is_empty() {
+            line(&run(&plan.install, opts));
+        }
     }
     if !plan.runtime_env.is_empty() {
         line(&env(&plan.runtime_env));
@@ -61,16 +72,62 @@ pub fn dockerfile(plan: &Plan, opts: &Options) -> String {
     if let Some(b) = &plan.build {
         line(&run(b, opts));
     }
+    if let Some(rt) = &plan.runtime_stage {
+        line("");
+        line(&format!("FROM {}", img(&rt.base_image)));
+        line("WORKDIR /app");
+        let mut e = rt.env.clone();
+        e.extend(plan.runtime_env.clone());
+        if !e.is_empty() {
+            line(&env(&e));
+        }
+        for s in &rt.setup {
+            line(&format!("RUN {s}"));
+        }
+        for c in &rt.copy {
+            line(&format!("COPY --from=build {} {}", c.from, c.to));
+        }
+    }
     line("");
-    let shell_ops = ["&&", "||", ";", "|", "`", "$(", ">", "<"];
-    let cmd = if shell_ops.iter().any(|o| plan.start.contains(o)) {
-        plan.start.clone()
-    } else {
-        format!("exec {}", plan.start)
-    };
-    let argv = serde_json::to_string(&["/bin/sh", "-c", &cmd]).expect("strings serialize");
+    if let Some(p) = plan.port {
+        line(&format!("ENV PORT={p}"));
+        line(&format!("EXPOSE {p}"));
+    }
+    let argv = serde_json::to_string(&["/bin/sh", "-c", &exec_form(&plan.start)])
+        .expect("strings serialize");
     line(&format!("CMD {argv}"));
     out
+}
+
+/// Puts `exec` in front of a single command (after any `VAR=value` prefixes), so the app gets
+/// signals directly. Commands with shell operators run as written.
+fn exec_form(start: &str) -> String {
+    let shell_ops = ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"];
+    if shell_ops.iter().any(|o| start.contains(o)) {
+        return start.to_owned();
+    }
+    let words: Vec<&str> = start.split(' ').collect();
+    let assigns = words
+        .iter()
+        .take_while(|w| {
+            w.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty()
+                    && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !k.starts_with(|c: char| c.is_ascii_digit())
+            })
+        })
+        .count();
+    if assigns == words.len() {
+        return start.to_owned();
+    }
+    let (a, rest) = words.split_at(assigns);
+    let mut s = a.join(" ");
+    if !s.is_empty() {
+        s.push(' ');
+    }
+    s.push_str("exec ");
+    s.push_str(&rest.join(" "));
+    s
 }
 
 /// The ignore file for the generated Dockerfile: the repository's own `.dockerignore`, then
@@ -174,6 +231,52 @@ mod tests {
         assert!(
             d.contains("--mount=type=cache,id=ploypack-app-7--next-cache,target=/app/.next/cache")
         );
+    }
+
+    #[test]
+    fn exec_goes_after_assignments() {
+        assert_eq!(
+            exec_form("A=1 B=$X dotnet x.dll"),
+            "A=1 B=$X exec dotnet x.dll"
+        );
+        assert_eq!(exec_form("npm start"), "exec npm start");
+        assert_eq!(exec_form("a && b"), "a && b");
+    }
+
+    #[test]
+    fn renders_a_runtime_stage() {
+        use crate::plan::{RuntimeStage, Step, copy};
+        let plan = crate::Plan {
+            provider: "go".into(),
+            runtime: crate::Runtime {
+                name: "go".into(),
+                version: "1.26".into(),
+            },
+            base_image: "golang:1.26".into(),
+            package_manager: "go".into(),
+            env: Default::default(),
+            tools: Vec::new(),
+            setup: Vec::new(),
+            install: Step::new("go mod download").copying(vec!["go.mod".into()]),
+            build: Some(Step::new("go build -o /app/bin/server .")),
+            runtime_env: Default::default(),
+            runtime_stage: Some(RuntimeStage {
+                base_image: "debian:trixie-slim".into(),
+                env: Default::default(),
+                setup: vec!["true".into()],
+                copy: vec![copy("/app/bin/server", "/app/server")],
+            }),
+            port: Some(8080),
+            start: "/app/server".into(),
+            ignore: Vec::new(),
+            notes: Vec::new(),
+        };
+        let d = dockerfile(&plan, &Options::default());
+        assert!(d.contains("FROM golang:1.26 AS build\n"));
+        assert!(d.contains("FROM debian:trixie-slim\nWORKDIR /app\nRUN true\nCOPY --from=build /app/bin/server /app/server\n"));
+        assert!(d.ends_with(
+            "ENV PORT=8080\nEXPOSE 8080\nCMD [\"/bin/sh\",\"-c\",\"exec /app/server\"]\n"
+        ));
     }
 
     #[test]

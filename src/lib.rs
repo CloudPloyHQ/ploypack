@@ -9,16 +9,26 @@
 //! println!("{}", ploypack::dockerfile(&plan, &ploypack::Options::default()));
 //! ```
 
+mod deno;
 mod dockerfile;
+mod dotnet;
+mod elixir;
+mod golang;
+mod java;
 mod node;
 mod plan;
+mod python;
+mod ruby;
+mod rust;
 mod source;
+mod staticsite;
+mod util;
 mod version;
 
 use std::collections::BTreeMap;
 
 pub use dockerfile::{dockerfile, dockerignore};
-pub use plan::{Plan, Runtime, Step};
+pub use plan::{CopyFrom, ImageCopy, Plan, Runtime, RuntimeStage, Step};
 pub use source::{DirSource, MemSource, Source};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -88,8 +98,45 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Plan, Error> {
             ));
         }
     }
-    if let Some(plan) = node::plan(src, opts)? {
-        return Ok(plan);
+    type Provider = fn(&dyn Source, &Options) -> Result<Option<Plan>, Error>;
+    let providers: [Provider; 10] = [
+        deno::plan,
+        node::plan,
+        python::plan,
+        golang::plan,
+        rust::plan,
+        ruby::plan,
+        java::plan,
+        dotnet::plan,
+        elixir::plan,
+        staticsite::plan,
+    ];
+    for p in providers {
+        if let Some(plan) = p(src, opts)? {
+            return Ok(plan);
+        }
     }
     Err(Error::NotDetected)
+}
+
+/// The start command the caller or the app's Procfile sets, which wins over detection.
+pub(crate) fn chosen_start(
+    src: &dyn Source,
+    opts: &Options,
+    notes: &mut Vec<String>,
+) -> Option<String> {
+    if let Some(c) = &opts.start_command {
+        notes.push("Start command set by the caller.".into());
+        return Some(c.trim().to_owned());
+    }
+    let web = util::procfile_web(src)?;
+    notes.push("Start runs the web line of the Procfile.".into());
+    Some(web)
+}
+
+/// The error for an app whose start command cannot be found.
+pub(crate) fn no_start(what: &str) -> Error {
+    Error::Unsupported(format!(
+        "No start command was found for this {what} app. Add a web line to a Procfile, or set a start command."
+    ))
 }

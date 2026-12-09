@@ -140,3 +140,209 @@ mod tests {
         assert!(node_major("not a version").is_err());
     }
 }
+
+/// A `major.minor` line, such as Python 3.13 or Go 1.26.
+pub type Line = (u64, u64);
+
+/// Picks a supported line for a version request in the usual notations: exact (`3.12.4`,
+/// `3.12`), comparators (`>=3.10,<3.13`, `>= 3.1`), PEP 440 (`~=3.11`, `==3.12.*`), Ruby
+/// (`~> 3.2`) and Poetry (`^3.11`, `~3.11`). `lines` is newest first. A request several lines
+/// allow picks `default` when allowed, else the newest line not in `eol`, else the newest.
+pub fn pick(request: &str, lines: &[Line], default: Line, eol: &[Line]) -> Result<Line, String> {
+    let r = request.trim();
+    // `latest` and `stable` (mise, asdf): the newest supported line.
+    if matches!(r, "latest" | "stable") {
+        return lines.first().copied().ok_or_else(|| r.to_owned());
+    }
+    let alts: Vec<Vec<Cmp>> = r
+        .split("||")
+        .map(|alt| parse_cmps(alt.trim()))
+        .collect::<Option<_>>()
+        .ok_or_else(|| r.to_owned())?;
+    let allowed: Vec<Line> = lines
+        .iter()
+        .copied()
+        .filter(|l| {
+            alts.iter()
+                .any(|cmps| (0..200).any(|p| cmps.iter().all(|c| c.matches((l.0, l.1, p)))))
+        })
+        .collect();
+    if allowed.contains(&default) {
+        Ok(default)
+    } else if let Some(l) = allowed
+        .iter()
+        .find(|l| !eol.contains(l))
+        .or(allowed.first())
+    {
+        Ok(*l)
+    } else {
+        Err(r.to_owned())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Eq,
+    Ne,
+    Ge,
+    Gt,
+    Le,
+    Lt,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Cmp {
+    op: Op,
+    /// major, minor, patch; `None` parts are wildcards for `Eq`/`Ne` and 0 otherwise.
+    v: (u64, Option<u64>, Option<u64>),
+}
+
+impl Cmp {
+    fn matches(&self, (ma, mi, pa): (u64, u64, u64)) -> bool {
+        let (vm, vn, vp) = self.v;
+        match self.op {
+            Op::Eq | Op::Ne => {
+                let eq = ma == vm && vn.is_none_or(|n| n == mi) && vp.is_none_or(|p| p == pa);
+                (self.op == Op::Eq) == eq
+            }
+            op => {
+                let have = (ma, mi, pa);
+                let want = (vm, vn.unwrap_or(0), vp.unwrap_or(0));
+                match op {
+                    Op::Ge => have >= want,
+                    Op::Gt => have > want,
+                    Op::Le => have <= want,
+                    _ => have < want,
+                }
+            }
+        }
+    }
+}
+
+fn parse_version(s: &str) -> Option<(u64, Option<u64>, Option<u64>)> {
+    let s = s.trim().trim_start_matches(['v', 'V']);
+    let mut parts = s.split('.');
+    let num = |p: Option<&str>| -> Option<Option<u64>> {
+        match p {
+            None | Some("*") | Some("x") | Some("X") => Some(None),
+            Some(p) => {
+                // `3.12.4rc1`, `1.23.0-beta`: keep the leading digits.
+                let d: String = p.chars().take_while(char::is_ascii_digit).collect();
+                d.parse().ok().map(Some)
+            }
+        }
+    };
+    let major = num(parts.next())??;
+    let minor = num(parts.next())?;
+    let patch = if minor.is_some() {
+        num(parts.next())?
+    } else {
+        None
+    };
+    Some((major, minor, patch))
+}
+
+fn parse_cmps(alt: &str) -> Option<Vec<Cmp>> {
+    if alt.is_empty() || alt == "*" {
+        return Some(Vec::new());
+    }
+    // Glue an operator written apart from its version (`>= 3.1`).
+    let mut tokens: Vec<String> = Vec::new();
+    for t in alt.split([',', ' ']).filter(|t| !t.is_empty()) {
+        if t.chars().all(|c| "<>=!~^".contains(c)) {
+            tokens.push(t.to_owned());
+        } else if let Some(last) = tokens
+            .last_mut()
+            .filter(|l| l.chars().all(|c| "<>=!~^".contains(c)))
+        {
+            last.push_str(t);
+        } else {
+            tokens.push(t.to_owned());
+        }
+    }
+    let mut out = Vec::new();
+    for t in tokens {
+        let ops = ["~>", "~=", "==", "!=", ">=", "<=", "^", "~", ">", "<", "="];
+        let (op, rest) = ops
+            .iter()
+            .find_map(|o| t.strip_prefix(o).map(|r| (*o, r)))
+            .unwrap_or(("", t.as_str()));
+        let v = parse_version(rest)?;
+        let (ma, mi, pa) = v;
+        match op {
+            "" | "=" | "==" => out.push(Cmp { op: Op::Eq, v }),
+            "!=" => out.push(Cmp { op: Op::Ne, v }),
+            ">=" => out.push(Cmp { op: Op::Ge, v }),
+            ">" => out.push(Cmp { op: Op::Gt, v }),
+            "<=" => out.push(Cmp { op: Op::Le, v }),
+            "<" => out.push(Cmp { op: Op::Lt, v }),
+            // Pessimistic: `~> 3.2` is >=3.2 and 3.x; `~> 3.2.1` is >=3.2.1 and 3.2.x.
+            "~>" | "~=" => {
+                out.push(Cmp { op: Op::Ge, v });
+                let fixed = match (mi, pa) {
+                    (Some(n), Some(_)) => (ma, Some(n), None),
+                    _ => (ma, None, None),
+                };
+                out.push(Cmp {
+                    op: Op::Eq,
+                    v: fixed,
+                });
+            }
+            // Caret: same major (same minor for 0.x).
+            "^" => {
+                out.push(Cmp { op: Op::Ge, v });
+                out.push(Cmp {
+                    op: Op::Eq,
+                    v: if ma == 0 {
+                        (0, mi, None)
+                    } else {
+                        (ma, None, None)
+                    },
+                });
+            }
+            // Tilde: same minor.
+            "~" => {
+                out.push(Cmp { op: Op::Ge, v });
+                out.push(Cmp {
+                    op: Op::Eq,
+                    v: (ma, Some(mi.unwrap_or(0)), None),
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    const PY: [Line; 7] = [(3, 15), (3, 14), (3, 13), (3, 12), (3, 11), (3, 10), (3, 9)];
+
+    #[test]
+    fn picks_lines() {
+        let p = |r: &str| pick(r, &PY, (3, 13), &[(3, 9)]);
+        assert_eq!(p("3.11.4"), Ok((3, 11)));
+        assert_eq!(p("3.12"), Ok((3, 12)));
+        assert_eq!(p(">=3.10,<3.13"), Ok((3, 12)));
+        assert_eq!(p(">= 3.8"), Ok((3, 13)));
+        assert_eq!(p("~=3.11"), Ok((3, 13)));
+        assert_eq!(p("~=3.11.2"), Ok((3, 11)));
+        assert_eq!(p("==3.12.*"), Ok((3, 12)));
+        assert_eq!(p("^3.10"), Ok((3, 13)));
+        assert_eq!(p("~3.10"), Ok((3, 10)));
+        assert_eq!(p(">3.13"), Ok((3, 13)));
+        assert_eq!(p(">=3.14"), Ok((3, 15)));
+        assert_eq!(p("3.14.0rc2"), Ok((3, 14)));
+        assert_eq!(p("<3.10"), Ok((3, 9)));
+        assert!(p("3.8").is_err());
+        assert!(p("2.7").is_err());
+        assert!(p("nope").is_err());
+        let rb = [(4, 0), (3, 4), (3, 3), (3, 2)];
+        assert_eq!(pick("~> 3.2", &rb, (3, 4), &[]), Ok((3, 4)));
+        assert_eq!(pick("~> 3.2.1", &rb, (3, 4), &[]), Ok((3, 2)));
+        assert_eq!(pick(">= 3.3", &rb, (3, 4), &[]), Ok((3, 4)));
+        assert_eq!(pick("4.0.0", &rb, (3, 4), &[]), Ok((4, 0)));
+    }
+}

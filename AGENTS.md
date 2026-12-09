@@ -6,12 +6,18 @@ Dockerfile. CloudPloy's brain uses it as a library; anyone can use the CLI.
 ## Layout
 
 - `src/lib.rs`: `plan()`, `Options`, `Error`; tries each provider in turn.
-- `src/node.rs`: Node.js and Bun provider.
-- `src/version.rs`: Node version requests to a supported major.
+- `src/node.rs`: Node.js and Bun provider (hands builds with no server to `staticsite`).
+- `src/deno.rs`, `src/python.rs`, `src/golang.rs`, `src/rust.rs`, `src/ruby.rs`, `src/java.rs`,
+  `src/dotnet.rs`, `src/elixir.rs`, `src/staticsite.rs`: one provider per language, each
+  `plan(src, opts) -> Result<Option<Plan>, Error>`; `lib.rs` tries them in order.
+- `src/plan.rs`: `Plan`, `Step`, `RuntimeStage` (second stage for compiled languages).
+- `src/util.rs`: validators (`safe_path`, `safe_name`, `safe_version`) and version-file readers.
+- `src/version.rs`: version requests (Node majors; `pick` for `major.minor` lines).
 - `src/dockerfile.rs`: renders a `Plan` as a Dockerfile and a `Dockerfile.dockerignore`.
 - `src/source.rs`: `Source` trait, `DirSource` (never follows symlinks), `MemSource`.
 - `src/main.rs`: the `ploypack` CLI.
 - `e2e/run.py`: generates, builds with plain `docker build`, runs and checks real apps.
+- `e2e/CANDIDATES.md`: which corpus apps each provider plans, and the known gaps.
 
 ## Rules
 

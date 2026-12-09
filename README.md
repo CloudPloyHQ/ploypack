@@ -19,14 +19,28 @@ Dockerfile. It draws on ideas from [Railpack](https://github.com/railwayapp/rail
 
 ## Status
 
-Early (0.x). Supported today:
+Early (0.x). Providers are tried in this order; the first that recognises the app plans it.
 
-| Language | Detected by | Versions | Package managers |
-|---|---|---|---|
-| Node.js | `package.json` | 18 to 26 (one official image per major; default 22) | npm, pnpm, Yarn 1 to 4 (Corepack), Bun |
-| Bun | `bun.lock`, `bun.lockb`, or Bun in `engines`/scripts | 1 | bun |
+| Language | Detected by | Versions (default) | Package managers / build | Image | Port |
+|---|---|---|---|---|---|
+| Deno | `deno.json`, `deno.jsonc` | 2.x (2.9.9) | `deno install`; `build` task | `denoland/deno` | 8000 |
+| Node.js | `package.json` | 18 to 26 (22) | npm, pnpm, Yarn 1 to 4 (Corepack), Bun | `node:N-slim` | from the app |
+| Bun | `bun.lock`, `bun.lockb`, or Bun in `engines`/scripts | 1 | bun | `oven/bun:1-slim` | from the app |
+| Python | `requirements.txt`, `pyproject.toml`, `Pipfile`, `setup.py`, `uv.lock`, `poetry.lock`, `manage.py`, `main.py`, `app.py`, `bot.py` | 3.9 to 3.15 (3.13) | pip, uv, Poetry, PDM, Pipenv | `python:3.N-slim` | 8000 |
+| Go | `go.mod`, `go.work` | 1.22 to 1.27 (from `go.mod`) | `go build`, two stages | `golang:1.N` → `debian:trixie-slim` | 8080 |
+| Rust | `Cargo.toml` | stable, or 1.70 and later | `cargo build --release`, two stages | `rust:1-slim` → `debian:trixie-slim` | 8080 |
+| Ruby | `Gemfile` | 3.1 to 4.0 (3.4) | Bundler; Rails assets with Node | `ruby:3.N-slim` | 3000 (Rails), 8080 |
+| Java | `pom.xml`, `build.gradle(.kts)` | LTS 8, 11, 17, 21, 25 (21) | Maven, Gradle (wrapper when present), two stages | `eclipse-temurin:N-jre` | 8080 |
+| .NET | `*.csproj`, `*.fsproj`, `*.vbproj` | 8, 9, 10 | `dotnet publish`, two stages | `mcr.microsoft.com/dotnet/aspnet:N.0` | 8080 |
+| Elixir | `mix.exs` | 1.15 to 1.19 (1.18) | Mix release; Phoenix assets | `elixir:1.N-slim` | 4000 |
+| Static | `Staticfile`, `index.html`, or a Node app that builds to files | — | Caddy | `caddy:2-alpine` | 8080 |
 
-Next: static sites, Python, Go, Rust, Ruby, then Java, .NET, Elixir and Deno.
+A Node app with no server (a Vite, Create React App, Angular, Astro or Next.js export build)
+is built with Node and served by Caddy. Node tooling inside another language's app (Laravel,
+Rails, Django with Vite) is left to that language's provider. A `Procfile` `web:` line
+overrides the start command for every provider; `--start-cmd` overrides both.
+
+Not yet: PHP, Gleam, C/C++, Zig, shell-script apps, monorepo tools (Nx, Turborepo with pnpm).
 
 ## Use
 
@@ -63,7 +77,15 @@ let dockerfile = ploypack::dockerfile(&plan, &opts);
 
 `Source` is a trait, so the files can come from anywhere (`MemSource` holds them in memory).
 
-## How Node.js apps are planned
+## How apps are planned
+
+Every provider follows the same steps: pick the language version from the app's version file
+(`.python-version`, `.ruby-version`, `.tool-versions`, `mise.toml`, `go.mod`, `global.json`,
+...), refuse versions with no official image (exit 2), install dependencies from the copied
+lockfiles first so that layer stays cached, run the build, then start a server on `$PORT`.
+Compiled languages (Go, Rust, Java, .NET) build in one stage and run in a smaller second one.
+
+### Node.js
 
 1. **Version:** `--node-version`, then `.nvmrc`, `.node-version`, `.tool-versions`,
    `devEngines.runtime`, `engines.node`, else 22. A range picks 22 when it allows it, else the

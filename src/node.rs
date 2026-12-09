@@ -113,6 +113,20 @@ struct Manager {
     why: String,
 }
 
+/// Files that mark an app as another language's, with Node only for its assets.
+const OTHER_LANGUAGES: [&str; 10] = [
+    "composer.json",
+    "Gemfile",
+    "manage.py",
+    "requirements.txt",
+    "pyproject.toml",
+    "go.mod",
+    "mix.exs",
+    "Cargo.toml",
+    "pom.xml",
+    "build.gradle",
+];
+
 pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     if !src.exists("package.json") {
         return Ok(None);
@@ -126,6 +140,15 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         return Err(Error::Unsupported(
             "package.json is not a JSON object.".into(),
         ));
+    }
+
+    // Front-end tooling inside another language's app (Laravel, Rails, Django with Vite):
+    // without a real Node server, the app belongs to that language's provider.
+    let node_server = pkg["scripts"]["start"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty() && !is_dev_server(s));
+    if !node_server && OTHER_LANGUAGES.iter().any(|f| src.exists(f)) {
+        return Ok(None);
     }
 
     let mut notes = Vec::new();
@@ -306,18 +329,45 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
 
     // Start.
     let runner = if m.pm == Pm::Bun { "bun" } else { "node" };
-    let start = if let Some(c) = &opts.start_command {
-        notes.push("Start command set by the caller.".into());
-        c.trim().to_owned()
-    } else if script("start").is_some() {
+    let chosen = crate::chosen_start(src, opts, &mut notes);
+    let start_script = script("start");
+    let dev_start = start_script.is_some_and(is_dev_server);
+    if dev_start {
+        notes.push("The \"start\" script runs a development server, so it is not used.".into());
+    }
+    let next_export = next && next_export(src);
+    // Frameworks whose build is a server, not a folder of files.
+    let nitro = has_dep("nitro") || has_dep("nitropack");
+    let ssr = next
+        || nuxt
+        || nitro
+        || has_dep("@tanstack/react-start")
+        || has_dep("@tanstack/solid-start")
+        || (has_dep("@sveltejs/kit") && !has_dep("@sveltejs/adapter-static"));
+    let spa_out = if chosen.is_none()
+        && build.is_some()
+        && (next_export || ((start_script.is_none() || dev_start) && !ssr))
+    {
+        spa_output(src, &pkg, &has_dep, next_export)
+    } else {
+        None
+    };
+    let start = if let Some(c) = chosen {
+        c
+    } else if spa_out.is_some() {
+        String::new()
+    } else if start_script.is_some() && !dev_start {
         notes.push("Start runs the \"start\" script.".into());
         m.pm.run("start")
     } else if next && build.is_some() {
         notes.push("Next.js app without a start script: next start.".into());
         m.pm.exec("next start")
-    } else if nuxt && build.is_some() {
-        notes.push("Nuxt app without a start script: the built Nitro server.".into());
+    } else if (nuxt || nitro) && build.is_some() {
+        notes.push("Nitro app without a start script: the built server.".into());
         format!("{runner} .output/server/index.mjs")
+    } else if has_dep("@sveltejs/adapter-node") && build.is_some() {
+        notes.push("SvelteKit with adapter-node: the built server.".into());
+        format!("{runner} build")
     } else if let Some(main) = pkg["main"]
         .as_str()
         .map(|s| s.trim_start_matches("./"))
@@ -354,19 +404,26 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         ignore.push(".output".into());
     }
 
-    Ok(Some(Plan {
+    let plan = Plan {
         provider: "node".into(),
         runtime,
         base_image,
         package_manager: m.pm.name().into(),
         env,
+        tools: Vec::new(),
         setup,
         install,
         build,
         runtime_env,
+        runtime_stage: None,
+        port: None,
         start,
         ignore,
         notes,
+    };
+    Ok(Some(match spa_out {
+        Some(out) => crate::staticsite::from_node(plan, &out),
+        None => plan,
     }))
 }
 
@@ -490,6 +547,114 @@ fn berry_cache(src: &dyn Source) -> Vec<&'static str> {
         Some("node-modules" | "pnpm") => vec!["/root/.yarn/berry/cache"],
         _ => Vec::new(),
     }
+}
+
+/// A start script that runs a development server rather than the built app.
+fn is_dev_server(cmd: &str) -> bool {
+    let mut w = cmd.split_whitespace();
+    let (a, b) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+    match a {
+        "vite" => b.is_empty() || b == "dev" || b == "serve" || b.starts_with('-'),
+        "ng" => b == "serve" || b == "s",
+        "react-scripts" | "docusaurus" | "expo" => b == "start",
+        "astro" => b == "dev" || b == "start",
+        "next" | "nuxt" | "nuxi" => b == "dev",
+        "vue-cli-service" | "webpack" => b == "serve",
+        "webpack-dev-server" => true,
+        "parcel" => b != "build",
+        "gatsby" => b == "develop",
+        _ => false,
+    }
+}
+
+/// `output: 'export'` in the Next.js config: a static export in `out/`.
+fn next_export(src: &dyn Source) -> bool {
+    [
+        "next.config.js",
+        "next.config.mjs",
+        "next.config.ts",
+        "next.config.cjs",
+    ]
+    .iter()
+    .filter_map(|f| src.read(f))
+    .any(|c| {
+        let c: String = c.chars().filter(|c| !c.is_whitespace()).collect();
+        c.contains("output:'export'") || c.contains("output:\"export\"")
+    })
+}
+
+/// The folder a static or single-page build writes, by framework.
+fn spa_output(
+    src: &dyn Source,
+    pkg: &Value,
+    has_dep: &dyn Fn(&str) -> bool,
+    next_export: bool,
+) -> Option<String> {
+    if next_export {
+        return Some("out".into());
+    }
+    if has_dep("@angular/core") {
+        return angular_output(src);
+    }
+    let out = if has_dep("react-scripts")
+        || has_dep("@sveltejs/adapter-static")
+        || has_dep("@docusaurus/core")
+    {
+        "build"
+    } else if has_dep("gatsby") {
+        "public"
+    } else if has_dep("@11ty/eleventy") {
+        "_site"
+    } else if [
+        "vite",
+        "astro",
+        "@vue/cli-service",
+        "expo",
+        "parcel",
+        "@rsbuild/core",
+    ]
+    .iter()
+    .any(|d| has_dep(d))
+    {
+        "dist"
+    } else {
+        return None;
+    };
+    let _ = pkg;
+    Some(out.into())
+}
+
+/// Angular's browser output folder from angular.json.
+fn angular_output(src: &dyn Source) -> Option<String> {
+    let a: Value = serde_json::from_str(&src.read("angular.json")?).ok()?;
+    let projects = a["projects"].as_object()?;
+    let name = a["defaultProject"]
+        .as_str()
+        .filter(|n| projects.contains_key(*n))
+        .or_else(|| {
+            projects
+                .iter()
+                .find(|(_, p)| p["projectType"] == "application")
+                .map(|(n, _)| n.as_str())
+        })?;
+    let build = &projects[name]["architect"]["build"];
+    let app_builder = build["builder"]
+        .as_str()
+        .is_some_and(|b| b.ends_with(":application"));
+    let out = match &build["options"]["outputPath"] {
+        Value::String(p) if app_builder => format!("{}/browser", p.trim_end_matches('/')),
+        Value::String(p) => p.trim_end_matches('/').to_owned(),
+        Value::Object(o) => format!(
+            "{}/{}",
+            o.get("base")?.as_str()?.trim_end_matches('/'),
+            o.get("browser")
+                .and_then(Value::as_str)
+                .unwrap_or("browser")
+        ),
+        _ => format!("dist/{name}/browser"),
+    };
+    let out = out.trim_start_matches("./").to_owned();
+    safe_path(&out).then_some(out)
 }
 
 /// `devEngines` entries may be one object or a list; the first one counts.
@@ -957,6 +1122,77 @@ mod tests {
     }
 
     #[test]
+    fn server_builds_and_other_languages() {
+        let vite =
+            r#"{"scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"6"}}"#;
+        let s = MemSource::new()
+            .file("package.json", vite)
+            .file("composer.json", "{}");
+        assert!(plan(&s, &Options::default()).unwrap().is_none());
+        let s = MemSource::new().file(
+            "package.json",
+            r#"{"scripts":{"build":"vite build"},"dependencies":{"vite":"6","@tanstack/react-start":"1","nitro":"3"}}"#,
+        );
+        let pl = p(&s);
+        assert_eq!(pl.provider, "node");
+        assert_eq!(pl.start, "node .output/server/index.mjs");
+        let s = MemSource::new().file(
+            "package.json",
+            r#"{"scripts":{"build":"vite build"},"devDependencies":{"vite":"6","@sveltejs/kit":"2","@sveltejs/adapter-node":"5"}}"#,
+        );
+        assert_eq!(p(&s).start, "node build");
+    }
+
+    #[test]
+    fn single_page_apps_become_static_sites() {
+        let s = MemSource::new().file(
+            "package.json",
+            r#"{"scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"6"}}"#,
+        );
+        let pl = p(&s);
+        assert_eq!(pl.provider, "static");
+        assert_eq!(pl.build.as_ref().unwrap().command, "npm run build");
+        let rt = pl.runtime_stage.as_ref().unwrap();
+        assert_eq!(rt.base_image, "caddy:2-alpine");
+        assert_eq!(rt.copy[0].from, "/app/dist");
+        assert_eq!(pl.port, Some(8080));
+        let s = MemSource::new()
+            .file(
+                "package.json",
+                r#"{"scripts":{"start":"ng serve","build":"ng build"},"dependencies":{"@angular/core":"19"}}"#,
+            )
+            .file(
+                "angular.json",
+                r#"{"projects":{"web":{"projectType":"application","architect":{"build":{"builder":"@angular/build:application","options":{"outputPath":"dist/web"}}}}}}"#,
+            );
+        assert_eq!(
+            p(&s).runtime_stage.unwrap().copy[0].from,
+            "/app/dist/web/browser"
+        );
+        let s = MemSource::new()
+            .file(
+                "package.json",
+                r#"{"scripts":{"start":"next start","build":"next build"},"dependencies":{"next":"15"}}"#,
+            )
+            .file("next.config.mjs", "export default { output: 'export' }");
+        assert_eq!(p(&s).runtime_stage.unwrap().copy[0].from, "/app/out");
+        // A real server start script is kept.
+        let s = MemSource::new().file(
+            "package.json",
+            r#"{"scripts":{"start":"node server.js","build":"vite build"},"devDependencies":{"vite":"6"}}"#,
+        );
+        assert_eq!(p(&s).provider, "node");
+    }
+
+    #[test]
+    fn procfile_wins() {
+        let s = MemSource::new()
+            .file("package.json", r#"{"scripts":{"start":"node a.js"}}"#)
+            .file("Procfile", "web: node web.js\n");
+        assert_eq!(p(&s).start, "node web.js");
+    }
+
+    #[test]
     fn bun_app() {
         let s = MemSource::new()
             .file("package.json", r#"{"name":"b"}"#)
@@ -985,7 +1221,7 @@ mod tests {
 
     #[test]
     fn no_start_is_unsupported() {
-        let s = MemSource::new().file("package.json", r#"{"scripts":{"build":"vite build"}}"#);
+        let s = MemSource::new().file("package.json", r#"{"scripts":{"build":"tsc"}}"#);
         assert!(matches!(
             plan(&s, &Options::default()),
             Err(Error::Unsupported(_))
