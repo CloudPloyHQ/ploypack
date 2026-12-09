@@ -45,6 +45,16 @@ pub struct Plan {
     pub notes: Vec<String>,
 }
 
+impl Plan {
+    /// Every image the Dockerfile pulls, by its plain upstream name.
+    pub fn images(&self) -> Vec<&str> {
+        let mut v = vec![self.base_image.as_str()];
+        v.extend(self.tools.iter().map(|t| t.image.as_str()));
+        v.extend(self.runtime_stage.iter().map(|r| r.base_image.as_str()));
+        v
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Runtime {
     pub name: String,

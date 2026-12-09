@@ -1,0 +1,62 @@
+# A tag v* builds static Linux binaries (musl) for x86_64 and aarch64 and publishes them with
+# their SHA-256 sums. Platforms pin a version and its hash, so a release is never replaced.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tag matches Cargo.toml
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, Cargo.toml $v"; exit 1; }
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Package
+        run: |
+          n="ploypack-$GITHUB_REF_NAME-${{ matrix.target }}"
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/ploypack dist/ploypack
+          ./dist/ploypack --version
+          tar -C dist -czf "$n.tar.gz" ploypack
+          sha256sum "$n.tar.gz" > "$n.tar.gz.sha256"
+          ( cd dist && sha256sum ploypack ) | sed "s/ploypack$/$n\/ploypack/" > "$n.bin.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: ploypack-*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat ploypack-*.sha256 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "Static Linux binaries. SHA256SUMS lists the archives and the ploypack binary inside each." \
+            ploypack-*.tar.gz SHA256SUMS

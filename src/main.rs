@@ -23,6 +23,9 @@ Options:
   --start-cmd CMD        replace the detected start command
   --node-version VER     replace the detected Node.js version (22, 24, >=22, ...)
   --image FROM=TO        use image TO wherever the plan names FROM (repeatable)
+  --images FILE          read FROM=TO pairs from a JSON object of image names,
+                         - for stdin
+  --strict-images        refuse (exit 2) a plan that needs an image not mapped
   --cache-key KEY        keep the app's own build caches under this key
   --out DIR              folder for generate (default: DIR/.ploypack)
   -h, --help             show this help
@@ -76,6 +79,21 @@ fn run(args: Vec<String>) -> Result<(), (u8, String)> {
                     .ok_or_else(|| usage("--image takes FROM=TO"))?;
                 opts.images.insert(from.into(), to.into());
             }
+            "--images" => {
+                let f = value(&a)?;
+                let text = if f == "-" {
+                    std::io::read_to_string(std::io::stdin())
+                } else {
+                    std::fs::read_to_string(&f)
+                }
+                .map_err(|e| (74, format!("{f}: {e}")))?;
+                let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&text)
+                    .map_err(|e| {
+                    usage(&format!("--images {f}: not a JSON object of strings: {e}"))
+                })?;
+                opts.images.extend(map);
+            }
+            "--strict-images" => opts.strict_images = true,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Ok(());

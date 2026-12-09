@@ -49,6 +49,9 @@ pub struct Options {
     /// same machine never share them. Without it those caches are left out; package manager
     /// caches are always kept, as they are safe to share. Letters, digits, `-` and `_` only.
     pub cache_key: Option<String>,
+    /// Refuses a plan (as [`Error::Unsupported`]) that needs an image `images` does not map,
+    /// so a platform that builds only from its own mirror never pulls anything else.
+    pub strict_images: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +116,17 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Plan, Error> {
     ];
     for p in providers {
         if let Some(plan) = p(src, opts)? {
+            if opts.strict_images {
+                if let Some(i) = plan
+                    .images()
+                    .into_iter()
+                    .find(|i| !opts.images.contains_key(*i))
+                {
+                    return Err(Error::Unsupported(format!(
+                        "The image {i} is not in the list of images this platform allows."
+                    )));
+                }
+            }
             return Ok(plan);
         }
     }

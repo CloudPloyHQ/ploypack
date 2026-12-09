@@ -36,3 +36,30 @@ jobs:
             apps+=("/tmp/rp/examples/$name")
           done < e2e/railpack-examples.txt
           python3 e2e/run.py target/debug/ploypack "${apps[@]}"
+
+  # Informational: the languages added in 0.2.0. Each provider runs in its own job; a failure
+  # here does not fail CI. Apps that pass move to railpack-examples.txt.
+  e2e-candidates:
+    needs: test
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [static, python, go, rust, ruby, java, dotnet, elixir, deno]
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build
+      - name: Railpack examples (MIT) as a test corpus
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/railwayapp/railpack.git /tmp/rp
+          git -C /tmp/rp sparse-checkout set examples
+      - name: Build, run and check the ${{ matrix.provider }} candidates
+        run: |
+          apps=()
+          section=
+          while read -r line; do
+            case "$line" in '# '*) section="${line#\# }"; continue;; ''|'#'*) continue;; esac
+            [ "$section" = "${{ matrix.provider }}" ] && apps+=("/tmp/rp/examples/$line")
+          done < e2e/candidates.txt
+          python3 e2e/run.py target/debug/ploypack "${apps[@]}"

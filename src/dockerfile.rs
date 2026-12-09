@@ -204,6 +204,39 @@ mod tests {
     }
 
     #[test]
+    fn strict_images_refuse_an_unmapped_image() {
+        let src = express();
+        let mut opts = Options {
+            strict_images: true,
+            ..Options::default()
+        };
+        assert!(
+            matches!(crate::plan(&src, &opts), Err(crate::Error::Unsupported(m)) if m.contains("node:22-slim"))
+        );
+        opts.images
+            .insert("node:22-slim".into(), "ghcr.io/x/node@sha256:00".into());
+        assert!(crate::plan(&src, &opts).is_ok());
+    }
+
+    #[test]
+    fn strict_images_cover_runtime_and_tool_images() {
+        let src = MemSource::new()
+            .file("go.mod", "module x\n\ngo 1.26\n")
+            .file("main.go", "package main\nfunc main() {}\n");
+        let mut opts = Options {
+            strict_images: true,
+            ..Options::default()
+        };
+        let plan = crate::plan(&src, &Options::default()).unwrap();
+        let images = plan.images();
+        assert!(images.len() >= 2, "{images:?}");
+        for i in &images[..images.len() - 1] {
+            opts.images.insert((*i).into(), "m".into());
+        }
+        assert!(crate::plan(&src, &opts).is_err());
+    }
+
+    #[test]
     fn renders_a_cacheable_dockerfile() {
         let src = express();
         let mut opts = Options::default();
