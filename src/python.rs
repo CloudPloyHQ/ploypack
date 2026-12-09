@@ -91,6 +91,10 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         pkgs.extend(["gcc", "pkg-config", "default-libmysqlclient-dev"]);
         notes.push("mysqlclient builds against MySQL: its build packages are installed.".into());
     }
+    if deps.0.contains("git+") || deps.0.contains("git = ") {
+        pkgs.push("git");
+        notes.push("Dependencies install from Git: git is installed.".into());
+    }
     pkgs.sort();
     pkgs.dedup();
     if !pkgs.is_empty() {
@@ -98,6 +102,10 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     }
 
     let (install, why) = match pm {
+        Pm::Pip if !src.exists("requirements.txt") => (
+            Step::none(),
+            "No requirements.txt or pyproject.toml: there is nothing to install.",
+        ),
         Pm::Pip => {
             let req = src.read("requirements.txt").unwrap_or_default();
             // Requirements that point at other files need the whole app.
@@ -194,6 +202,10 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     } else if deps.has("fastapi") {
         let (module, var) = find_app(src, "FastAPI(").unwrap_or(("main".into(), "app".into()));
         notes.push(format!("FastAPI: uvicorn serves {module}:{var}."));
+        format!("uvicorn {module}:{var} --host 0.0.0.0 --port ${{PORT:-{PORT}}}")
+    } else if deps.has("python-fasthtml") {
+        let (module, var) = find_app(src, "FastHTML(").unwrap_or(("main".into(), "app".into()));
+        notes.push(format!("FastHTML: uvicorn serves {module}:{var}."));
         format!("uvicorn {module}:{var} --host 0.0.0.0 --port ${{PORT:-{PORT}}}")
     } else if deps.has("flask") {
         let (module, var) = find_app(src, "Flask(").unwrap_or(("app".into(), "app".into()));

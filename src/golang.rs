@@ -235,14 +235,51 @@ fn has_main(src: &dyn Source, dir: &str) -> bool {
                 } else {
                     format!("{dir}/{f}")
                 })
-                .is_some_and(|c| c.lines().any(|l| l.trim() == "package main"))
+                .is_some_and(|c| is_main_file(&c))
     })
+}
+
+/// Whether a Go file declares `package main` and takes part in a normal build: the package
+/// clause is read past comments (a comment may mention `package main`), and a file with a
+/// `//go:build ignore` constraint is left out, as `go build` does.
+fn is_main_file(c: &str) -> bool {
+    let mut rest = c;
+    loop {
+        rest = rest.trim_start();
+        if let Some(r) = rest.strip_prefix("//") {
+            let (line, after) = r.split_once('\n').unwrap_or((r, ""));
+            let l = line.trim();
+            if let Some(expr) = l.strip_prefix("go:build") {
+                if expr
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|t| t == "ignore")
+                {
+                    return false;
+                }
+            }
+            rest = after;
+        } else if let Some(r) = rest.strip_prefix("/*") {
+            rest = r.split_once("*/").map_or("", |(_, a)| a);
+        } else {
+            let mut w = rest.split_whitespace();
+            return w.next() == Some("package")
+                && w.next().map(|n| n.trim_end_matches(';')) == Some("main");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::source::MemSource;
+
+    #[test]
+    fn package_clause_ignores_comments_and_ignored_files() {
+        assert!(is_main_file("// x\npackage main\n"));
+        assert!(!is_main_file("/*\npackage main\n*/\npackage greeting\n"));
+        assert!(!is_main_file("//go:build ignore\n\npackage main\n"));
+        assert!(is_main_file("//go:build linux\n\npackage main\n"));
+    }
 
     fn p(s: &MemSource) -> Result<Option<Plan>, Error> {
         plan(s, &Options::default())

@@ -119,9 +119,8 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         ("RACK_ENV".to_owned(), "production".to_owned()),
         ("LANG".to_owned(), "C.UTF-8".to_owned()),
     ]);
-    if !lock.is_empty() {
-        env.insert("BUNDLE_DEPLOYMENT".into(), "1".into());
-    }
+    // No BUNDLE_DEPLOYMENT: a lockfile made on a Mac often lists only darwin, and deployment
+    // mode refuses to add the Linux platform. Bundler still installs the locked versions.
     if rails {
         env.insert("RAILS_ENV".into(), "production".into());
         env.insert("RAILS_LOG_TO_STDOUT".into(), "1".into());
