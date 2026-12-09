@@ -72,3 +72,4 @@ rust-rocket
 staticfile-config
 staticfile-index
 staticfile-index-fallback
+elixir-phoenix

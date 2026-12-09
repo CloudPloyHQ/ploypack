@@ -79,9 +79,9 @@ Planned: **126 of 156**. Exit 1 (not detected): 20. Exit 2 (detected, refused): 
 
 ## CI results (e2e-candidates, 2026-12-09)
 
-Built and run on GitHub Actions (amd64). 44 apps passed and moved to `railpack-examples.txt`
+Built and run on GitHub Actions (amd64). 45 apps passed and moved to `railpack-examples.txt`
 (the required `e2e` job): deno 1/1, dotnet 1/1, java 3/3, static 14/14, go 2/3, python 15/22,
-ruby 6/13, rust 2/6, elixir 1/3 (before the fixes: deno 1, dotnet 1, java 2, static 12, go 1,
+ruby 6/13, rust 2/6, elixir 2/3 (before the fixes: deno 1, dotnet 1, java 2, static 12, go 1,
 python 9, ruby 3, rust 2, elixir 0).
 
 Still in `candidates.txt`, and why:
@@ -97,4 +97,3 @@ Still in `candidates.txt`, and why:
 | `python-uv-tool-versions` | `.tool-versions` asks for Python 3.9 while `requires-python` says `>=3.11`; uv refuses. |
 | `ruby-rails-api-app`, `ruby-rails-postgres`, `ruby-rails-with-frontend`, `ruby-sinatra` | The Gemfile pins Ruby 3.1.2 exactly, so ploypack uses `ruby:3.1.2-slim`, which is Debian 11; its security repository is gone, so apt fails. Ruby 3.1 is past its end of life. |
 | `elixir-ecto` | Its lockfile pins Ecto 3.8, which does not compile on Elixir 1.18 (the newest line allowed by `~> 1.13`). |
-| `elixir-phoenix` | Was run without its `SECRET_KEY_BASE`; `e2e/run.py` now passes the test's envs to HTTP checks. Recheck. |

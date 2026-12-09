@@ -29,4 +29,3 @@ ruby-vanilla
 # dotnet
 # elixir
 elixir-ecto
-elixir-phoenix
