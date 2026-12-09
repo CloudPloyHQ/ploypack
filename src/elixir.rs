@@ -83,7 +83,8 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         .ok_or_else(|| Error::Unsupported("mix.exs has no app name ploypack can read.".into()))?;
     let phoenix = mix.contains(":phoenix,") || mix.contains(":phoenix ");
 
-    let mut pkgs: Vec<&str> = Vec::new();
+    // The slim image has no CA bundle, which Hex needs over HTTPS.
+    let mut pkgs: Vec<&str> = vec!["ca-certificates"];
     if lock.contains(":git,") {
         pkgs.push("git");
     }
@@ -91,10 +92,7 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         pkgs.push("build-essential");
         notes.push("A dependency compiles native code: build-essential is installed.".into());
     }
-    let mut setup = Vec::new();
-    if !pkgs.is_empty() {
-        setup.push(apt(&pkgs));
-    }
+    let mut setup = vec![apt(&pkgs)];
     setup.push("mix local.hex --force && mix local.rebar --force".into());
 
     let mut copy = vec!["mix.exs".to_owned()];

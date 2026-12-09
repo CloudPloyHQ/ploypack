@@ -1,77 +1,31 @@
 # Railpack examples that ploypack plans but CI has not yet proven (job e2e-candidates,
 # informational). Move an app to railpack-examples.txt once it passes there.
 # deno
-deno-2
 # static
-expo-spa
-node-angular
-node-astro
-node-bun-vite
-node-cra
-node-next-spa
-node-spa-staticfile
-node-vite-custom-caddyfile
-node-vite-react
-node-vite-svelte
-node-vite-vanilla
-staticfile-config
-staticfile-index
-staticfile-index-fallback
 # python
-python-bot-only
-python-django
-python-fastapi
-python-fasthtml
-python-flask
 python-freethreaded
-python-latest
 python-latest-psycopg
-python-oldest
-python-pdm
 python-pip
-python-pipfile
 python-playwright
 python-poetry
 python-psycopg-binary
-python-system-deps
-python-uv
-python-uv-latest-locked
-python-uv-packaged
 python-uv-tool-versions
-python-uv-workspace
-python-uv-workspace-postgres
 # go
-go-cmd-dirs
 go-mod
-go-workspaces
 # rust
 rust-cargo-workspaces
-rust-cargo-workspaces-glob
 rust-custom-version
 rust-multiple-bins
-rust-rocket
 rust-system-deps
 # ruby
-ruby-3
 ruby-3-precompiled
-ruby-execjs
 ruby-jemalloc
-ruby-latest
-ruby-local-deps
-ruby-no-version
 ruby-rails-api-app
 ruby-rails-postgres
 ruby-rails-with-frontend
 ruby-sinatra
 ruby-vanilla
-ruby-with-node
 # java
-java-gradle
-java-maven
-java-zulu-version
 # dotnet
-dotnet-api
 # elixir
 elixir-ecto
-elixir-latest
-elixir-phoenix

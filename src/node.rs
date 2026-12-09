@@ -274,11 +274,16 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
             vec!["/usr/local/share/.cache/yarn"],
         ),
         (Pm::Yarn, false) => ("yarn install", vec!["/usr/local/share/.cache/yarn"]),
+        // Hoisted, as npm lays packages out: Bun's isolated layout (its default for new
+        // lockfiles) breaks tools that resolve their own dependencies' subpaths, such as Vite.
         (Pm::Bun, true) => (
-            "bun install --frozen-lockfile",
+            "bun install --frozen-lockfile --linker hoisted",
             vec!["/root/.bun/install/cache"],
         ),
-        (Pm::Bun, false) => ("bun install", vec!["/root/.bun/install/cache"]),
+        (Pm::Bun, false) => (
+            "bun install --linker hoisted",
+            vec!["/root/.bun/install/cache"],
+        ),
     };
     if !locked {
         notes.push("No lockfile: dependency versions can change between builds.".into());
@@ -596,6 +601,11 @@ fn spa_output(
     if has_dep("@angular/core") {
         return angular_output(src);
     }
+    if has_dep("vite") {
+        if let Some(d) = vite_out_dir(src) {
+            return Some(d);
+        }
+    }
     let out = if has_dep("react-scripts")
         || has_dep("@sveltejs/adapter-static")
         || has_dep("@docusaurus/core")
@@ -622,6 +632,36 @@ fn spa_output(
     };
     let _ = pkg;
     Some(out.into())
+}
+
+/// `build.outDir` from the Vite config, when it is a plain relative path.
+fn vite_out_dir(src: &dyn Source) -> Option<String> {
+    let c = [
+        "vite.config.ts",
+        "vite.config.js",
+        "vite.config.mjs",
+        "vite.config.mts",
+    ]
+    .iter()
+    .find_map(|f| src.read(f))?;
+    let i = c.find("outDir")?;
+    let rest = c[i + "outDir".len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let q = rest
+        .chars()
+        .next()
+        .filter(|q| ['"', '\'', '`'].contains(q))?;
+    let v = &rest[1..rest[1..].find(q)? + 1];
+    let v = v.trim_start_matches("./").trim_end_matches('/');
+    (!v.is_empty()
+        && !v.starts_with('/')
+        && !v.contains("..")
+        && !v.contains('$')
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)))
+    .then(|| v.to_owned())
 }
 
 /// Angular's browser output folder from angular.json.
@@ -1056,7 +1096,7 @@ mod tests {
         );
         let pl = p(&s);
         assert_eq!(pl.runtime.name, "bun");
-        assert_eq!(pl.install.command, "bun install");
+        assert_eq!(pl.install.command, "bun install --linker hoisted");
         let s = MemSource::new()
             .file("package.json", r#"{"scripts":{"start":"bun index.ts"}}"#)
             .file("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
@@ -1201,7 +1241,10 @@ mod tests {
         let pl = p(&s);
         assert_eq!(pl.runtime, rt("bun", "1"));
         assert_eq!(pl.base_image, "oven/bun:1-slim");
-        assert_eq!(pl.install.command, "bun install --frozen-lockfile");
+        assert_eq!(
+            pl.install.command,
+            "bun install --frozen-lockfile --linker hoisted"
+        );
         assert_eq!(pl.start, "bun index.ts");
     }
 

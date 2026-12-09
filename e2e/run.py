@@ -34,7 +34,8 @@ def expected(app):
     case = cases[0] if cases else {}
     out = case.get("expectedOutput")
     if out is None:
-        return None
+        # An HTTP check: no output to match, but its environment still applies.
+        return {"lines": None, "envs": case.get("envs", {})} if case.get("envs") else None
     return {
         "lines": [out] if isinstance(out, str) else out,
         "envs": case.get("envs", {}),
@@ -73,10 +74,10 @@ def check_one(bin_, app, n):
     if g.returncode != 0:
         return name, f"plan exit {g.returncode}: {g.stderr.strip().splitlines()[-1]}", None, None
     t0 = time.time()
-    b = sh(["docker", "build", "-q", "-t", tag, "-f", f"{app}/.ploypack/Dockerfile", app])
+    b = sh(["docker", "build", "--progress=plain", "-t", tag, "-f", f"{app}/.ploypack/Dockerfile", app])
     secs = round(time.time() - t0)
     if b.returncode != 0:
-        tail = "\n".join(b.stderr.strip().splitlines()[-6:])
+        tail = "\n".join((b.stdout + b.stderr).strip().splitlines()[-40:])
         return name, f"BUILD FAILED\n{tail}", secs, None
     size = sh(["docker", "image", "inspect", tag, "--format", "{{.Size}}"]).stdout.strip()
     size_mb = round(int(size) / 1e6) if size.isdigit() else None
@@ -93,7 +94,7 @@ def check_one(bin_, app, n):
     if r.returncode != 0:
         return name, f"RUN FAILED {r.stderr.strip()[:200]}", secs, size_mb
     try:
-        if exp:
+        if exp and exp["lines"]:
             end = time.time() + 30
             logs = ""
             while time.time() < end:
@@ -103,11 +104,11 @@ def check_one(bin_, app, n):
                     return name, "ok (output)", secs, size_mb
                 time.sleep(1)
             missing = [line for line in exp["lines"] if line not in logs]
-            return name, f"OUTPUT MISSING {missing} | {logs.strip()[-300:]}", secs, size_mb
+            return name, f"OUTPUT MISSING {missing} | {logs.strip()[-1500:]}", secs, size_mb
         status = answers(host_port, 60)
         if status is None:
             lg = sh(["docker", "logs", cname])
-            return name, f"NO ANSWER | {(lg.stdout + lg.stderr).strip()[-300:]}", secs, size_mb
+            return name, f"NO ANSWER | {(lg.stdout + lg.stderr).strip()[-1500:]}", secs, size_mb
         return name, f"ok (HTTP {status})", secs, size_mb
     finally:
         sh(["docker", "rm", "-f", cname])

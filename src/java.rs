@@ -104,7 +104,7 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     }
 
     let mut start =
-        format!("java -XX:MaxRAMPercentage=75 -Dserver.port=${{PORT:-{PORT}}} -jar /app/app.jar");
+        format!("java -XX:MaxRAMPercentage=75.0 -Dserver.port=${{PORT:-{PORT}}} -jar /app/app.jar");
     if let Some(s) = crate::chosen_start(src, opts, &mut notes) {
         start = s;
     }

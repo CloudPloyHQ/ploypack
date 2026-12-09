@@ -61,7 +61,7 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
                 .unwrap_or("")
                 .to_owned()
         });
-    let gemfile_ruby = gemfile.lines().find_map(|l| {
+    let gemfile_ruby: Option<String> = gemfile.lines().find_map(|l| {
         let l = l.trim();
         let rest = l.strip_prefix("ruby ")?.trim();
         if rest.contains("file:") {
@@ -79,7 +79,7 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
             )
         })
         .or_else(|| tool_version(src, &["ruby"]))
-        .or_else(|| gemfile_ruby.map(|v| (v, "the Gemfile".into())))
+        .or_else(|| gemfile_ruby.clone().map(|v| (v, "the Gemfile".into())))
         .or_else(|| {
             lock_ruby
                 .filter(|v| !v.is_empty())
@@ -111,7 +111,24 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
             line.0, line.1
         ));
     }
-    let v = format!("{}.{}", line.0, line.1);
+    // Bundler refuses any other Ruby than an exact version the Gemfile names, so that
+    // version's own image is used.
+    let exact = gemfile_ruby.filter(|g| {
+        let p: Vec<&str> = g.split('.').collect();
+        p.len() == 3
+            && p.iter()
+                .all(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()))
+            && format!("{}.{}", p[0], p[1]) == format!("{}.{}", line.0, line.1)
+    });
+    let v = match exact {
+        Some(e) => {
+            notes.push(format!(
+                "The Gemfile names Ruby {e} exactly, so that version builds."
+            ));
+            e
+        }
+        None => format!("{}.{}", line.0, line.1),
+    };
 
     let rails = src.exists("config/application.rb") && has_gem("rails");
     let mut env = BTreeMap::from([
@@ -119,9 +136,8 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         ("RACK_ENV".to_owned(), "production".to_owned()),
         ("LANG".to_owned(), "C.UTF-8".to_owned()),
     ]);
-    if !lock.is_empty() {
-        env.insert("BUNDLE_DEPLOYMENT".into(), "1".into());
-    }
+    // No BUNDLE_DEPLOYMENT: a lockfile made on a Mac often lists only darwin, and deployment
+    // mode refuses to add the Linux platform. Bundler still installs the locked versions.
     if rails {
         env.insert("RAILS_ENV".into(), "production".into());
         env.insert("RAILS_LOG_TO_STDOUT".into(), "1".into());
