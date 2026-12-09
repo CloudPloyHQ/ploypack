@@ -274,11 +274,16 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
             vec!["/usr/local/share/.cache/yarn"],
         ),
         (Pm::Yarn, false) => ("yarn install", vec!["/usr/local/share/.cache/yarn"]),
+        // Hoisted, as npm lays packages out: Bun's isolated layout (its default for new
+        // lockfiles) breaks tools that resolve their own dependencies' subpaths, such as Vite.
         (Pm::Bun, true) => (
-            "bun install --frozen-lockfile",
+            "bun install --frozen-lockfile --linker hoisted",
             vec!["/root/.bun/install/cache"],
         ),
-        (Pm::Bun, false) => ("bun install", vec!["/root/.bun/install/cache"]),
+        (Pm::Bun, false) => (
+            "bun install --linker hoisted",
+            vec!["/root/.bun/install/cache"],
+        ),
     };
     if !locked {
         notes.push("No lockfile: dependency versions can change between builds.".into());
@@ -1091,7 +1096,7 @@ mod tests {
         );
         let pl = p(&s);
         assert_eq!(pl.runtime.name, "bun");
-        assert_eq!(pl.install.command, "bun install");
+        assert_eq!(pl.install.command, "bun install --linker hoisted");
         let s = MemSource::new()
             .file("package.json", r#"{"scripts":{"start":"bun index.ts"}}"#)
             .file("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
@@ -1236,7 +1241,10 @@ mod tests {
         let pl = p(&s);
         assert_eq!(pl.runtime, rt("bun", "1"));
         assert_eq!(pl.base_image, "oven/bun:1-slim");
-        assert_eq!(pl.install.command, "bun install --frozen-lockfile");
+        assert_eq!(
+            pl.install.command,
+            "bun install --frozen-lockfile --linker hoisted"
+        );
         assert_eq!(pl.start, "bun index.ts");
     }
 
