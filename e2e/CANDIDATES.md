@@ -76,3 +76,25 @@ Planned: **126 of 156**. Exit 1 (not detected): 20. Exit 2 (detected, refused): 
 - **Deno** uses the pinned image `denoland/deno:2.9.9` (the image has no floating `2` tag) unless the app names an
   exact 2.x version. Bump the default with Deno releases.
 - **Elixir/Phoenix** need `SECRET_KEY_BASE` (and `DATABASE_URL` for Ecto) at run time.
+
+## CI results (e2e-candidates, 2026-12-09)
+
+Built and run on GitHub Actions (amd64). 44 apps passed and moved to `railpack-examples.txt`
+(the required `e2e` job): deno 1/1, dotnet 1/1, java 3/3, static 14/14, go 2/3, python 15/22,
+ruby 6/13, rust 2/6, elixir 1/3 (before the fixes: deno 1, dotnet 1, java 2, static 12, go 1,
+python 9, ruby 3, rust 2, elixir 0).
+
+Still in `candidates.txt`, and why:
+
+| App | Why |
+|---|---|
+| `go-mod`, `ruby-vanilla`, `rust-cargo-workspaces`, `rust-custom-version`, `rust-multiple-bins`, `rust-system-deps` | They build and run; the test expects an exact older patch (go1.25.3, Ruby 3.3.0, rustc 1.56–1.98). ploypack builds on the newest patch of the line by design. |
+| `ruby-3-precompiled`, `ruby-jemalloc` | Expect YJIT on and jemalloc preloaded (Railpack's own runtime). The official image does neither. |
+| `python-pip`, `python-poetry` | They run; the test asserts a virtualenv at `/app/.venv`, Railpack's layout. ploypack installs into the image's Python. |
+| `python-freethreaded` | No official free-threaded image. |
+| `python-latest-psycopg`, `python-psycopg-binary` | Need a live Postgres. |
+| `python-playwright` | Browser libraries are not installed. |
+| `python-uv-tool-versions` | `.tool-versions` asks for Python 3.9 while `requires-python` says `>=3.11`; uv refuses. |
+| `ruby-rails-api-app`, `ruby-rails-postgres`, `ruby-rails-with-frontend`, `ruby-sinatra` | The Gemfile pins Ruby 3.1.2 exactly, so ploypack uses `ruby:3.1.2-slim`, which is Debian 11; its security repository is gone, so apt fails. Ruby 3.1 is past its end of life. |
+| `elixir-ecto` | Its lockfile pins Ecto 3.8, which does not compile on Elixir 1.18 (the newest line allowed by `~> 1.13`). |
+| `elixir-phoenix` | Was run without its `SECRET_KEY_BASE`; `e2e/run.py` now passes the test's envs to HTTP checks. Recheck. |

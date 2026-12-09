@@ -34,7 +34,8 @@ def expected(app):
     case = cases[0] if cases else {}
     out = case.get("expectedOutput")
     if out is None:
-        return None
+        # An HTTP check: no output to match, but its environment still applies.
+        return {"lines": None, "envs": case.get("envs", {})} if case.get("envs") else None
     return {
         "lines": [out] if isinstance(out, str) else out,
         "envs": case.get("envs", {}),
@@ -93,7 +94,7 @@ def check_one(bin_, app, n):
     if r.returncode != 0:
         return name, f"RUN FAILED {r.stderr.strip()[:200]}", secs, size_mb
     try:
-        if exp:
+        if exp and exp["lines"]:
             end = time.time() + 30
             logs = ""
             while time.time() < end:
