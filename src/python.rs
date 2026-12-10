@@ -215,7 +215,7 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     } else if src.exists("manage.py") {
         let project = django_project(src)
             .ok_or_else(|| crate::no_start("Django (no settings module in manage.py)"))?;
-        if deps.has("gunicorn") {
+        let serve = if deps.has("gunicorn") {
             notes.push(format!("Django: gunicorn serves {project}.wsgi."));
             format!("gunicorn {project}.wsgi --bind {bind}")
         } else if deps.has("uvicorn") && src.exists(&format!("{project}/asgi.py")) {
@@ -224,6 +224,17 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         } else {
             notes.push("Django without gunicorn: the development server runs. Add gunicorn to serve production traffic.".into());
             format!("python manage.py runserver {bind}")
+        };
+        // An app with a database driver gets its migrations applied before it serves (as
+        // Railpack does), so a newly linked database has its tables. A failed migrate (no
+        // database reachable yet) is logged and the app still starts.
+        if DJANGO_DB_DRIVERS.iter().any(|d| deps.has(d)) {
+            notes.push("Django: migrations run before the app starts (manage.py migrate); a failed migrate is logged and the app still starts.".into());
+            format!(
+                "python manage.py migrate --noinput || echo \"ploypack: manage.py migrate failed; starting the app anyway.\" >&2; exec {serve}"
+            )
+        } else {
+            serve
         }
     } else if deps.has("fastapi") {
         let (module, var) = find_app(src, "FastAPI(").unwrap_or(("main".into(), "app".into()));
@@ -391,6 +402,17 @@ impl DepText {
     }
 }
 
+/// Database drivers that mean a Django app uses a real database.
+const DJANGO_DB_DRIVERS: [&str; 7] = [
+    "psycopg",
+    "psycopg2",
+    "psycopg2-binary",
+    "psycopg-binary",
+    "mysqlclient",
+    "dj-database-url",
+    "dj_database_url",
+];
+
 /// The Django project package from `DJANGO_SETTINGS_MODULE` in manage.py.
 fn django_project(src: &dyn Source) -> Option<String> {
     let m = src.read("manage.py")?;
@@ -513,9 +535,20 @@ mod tests {
         let pl = p(&s);
         assert_eq!(
             pl.start,
-            "gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000}"
+            "python manage.py migrate --noinput || echo \"ploypack: manage.py migrate failed; starting the app anyway.\" >&2; exec gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000}"
         );
         assert!(pl.setup[0].contains("build-essential libpq-dev"));
+        // No database driver: no migrate step.
+        let plain = MemSource::new()
+            .file("requirements.txt", "django\ngunicorn\n")
+            .file(
+                "manage.py",
+                "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')\n",
+            );
+        assert_eq!(
+            p(&plain).start,
+            "gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000}"
+        );
         let evil = MemSource::new().file("requirements.txt", "django\n").file(
             "manage.py",
             "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'x;rm -rf /.settings')\n",
