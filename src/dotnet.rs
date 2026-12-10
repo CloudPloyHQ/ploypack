@@ -98,7 +98,35 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
             )));
         }
     };
-    notes.push(format!(".NET {major} from {from}."));
+    // A caller that builds only from its own images (`strict_images`) can use only the majors
+    // `images` maps. A target framework is a minimum: a newer SDK builds it, and the runtime
+    // rolls forward to the newer major (`DOTNET_ROLL_FORWARD=Major`). global.json pins the SDK
+    // itself, so it is never moved.
+    let mapped = |m: u64| {
+        !opts.strict_images
+            || opts
+                .images
+                .contains_key(&format!("mcr.microsoft.com/dotnet/sdk:{m}.0"))
+    };
+    let asked = major;
+    let major = if mapped(major) || global.is_some() {
+        major
+    } else {
+        VERSIONS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&m| m > major && mapped(m))
+            .unwrap_or(major)
+    };
+    let roll_forward = major != asked;
+    if roll_forward {
+        notes.push(format!(
+            ".NET {asked} from {from} is not available here; .NET {major} builds it and runs it with DOTNET_ROLL_FORWARD=Major."
+        ));
+    } else {
+        notes.push(format!(".NET {major} from {from}."));
+    }
 
     let assembly = tag(&text, "AssemblyName").unwrap_or_else(|| {
         path.rsplit('/')
@@ -147,7 +175,11 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         runtime_env: BTreeMap::new(),
         runtime_stage: Some(RuntimeStage {
             base_image: runtime_image,
-            env: BTreeMap::new(),
+            env: if roll_forward {
+                BTreeMap::from([("DOTNET_ROLL_FORWARD".to_owned(), "Major".to_owned())])
+            } else {
+                BTreeMap::new()
+            },
             setup: Vec::new(),
             copy: vec![copy("/app/out", "/app")],
         }),
@@ -243,5 +275,50 @@ mod tests {
         );
         let s = MemSource::new().file("x.csproj", "<TargetFramework>net6.0</TargetFramework>");
         assert!(plan(&s, &Options::default()).is_err());
+    }
+
+    #[test]
+    fn strict_images_roll_an_unmapped_major_forward() {
+        let web = MemSource::new().file(
+            "api.csproj",
+            "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>",
+        );
+        let mut opts = Options {
+            strict_images: true,
+            ..Options::default()
+        };
+        for m in ["8.0", "10.0"] {
+            for i in ["sdk", "aspnet", "runtime"] {
+                opts.images.insert(
+                    format!("mcr.microsoft.com/dotnet/{i}:{m}"),
+                    format!("mirror/dotnet-{i}:{m}"),
+                );
+            }
+        }
+        let pl = plan(&web, &opts).unwrap().unwrap();
+        assert_eq!(pl.base_image, "mcr.microsoft.com/dotnet/sdk:10.0");
+        let rt = pl.runtime_stage.clone().unwrap();
+        assert_eq!(rt.base_image, "mcr.microsoft.com/dotnet/aspnet:10.0");
+        assert_eq!(
+            rt.env.get("DOTNET_ROLL_FORWARD").map(String::as_str),
+            Some("Major")
+        );
+        assert!(crate::dockerfile(&pl, &opts).contains("DOTNET_ROLL_FORWARD"));
+        // Mapped majors stay as asked, with no roll forward.
+        let eight = MemSource::new().file("a.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><TargetFramework>net8.0</TargetFramework></Project>");
+        let pl = plan(&eight, &opts).unwrap().unwrap();
+        assert_eq!(pl.base_image, "mcr.microsoft.com/dotnet/sdk:8.0");
+        assert!(pl.runtime_stage.unwrap().env.is_empty());
+        // global.json pins the SDK: never moved.
+        let pinned = MemSource::new()
+            .file("global.json", r#"{"sdk":{"version":"9.0.100"}}"#)
+            .file("a.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><TargetFramework>net9.0</TargetFramework></Project>");
+        assert_eq!(
+            plan(&pinned, &opts).unwrap().unwrap().base_image,
+            "mcr.microsoft.com/dotnet/sdk:9.0"
+        );
+        // Without strict images nothing moves.
+        let pl = plan(&web, &Options::default()).unwrap().unwrap();
+        assert_eq!(pl.base_image, "mcr.microsoft.com/dotnet/sdk:9.0");
     }
 }
