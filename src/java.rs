@@ -99,6 +99,15 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     // javadoc jars.
     let collect = "jar=$(ls -S target/*.jar build/libs/*.jar */target/*.jar */build/libs/*.jar 2>/dev/null | grep -v -e '-plain.jar$' -e '-sources.jar$' -e '-javadoc.jar$' -e '/original-' | head -n 1) && test -n \"$jar\" && cp \"$jar\" /app/app.jar";
     let build = Step::new(format!("{build_cmd} && {collect}")).cached(&[cache]);
+    // The Maven wrapper unpacks Maven with unzip when it is there, else with tar. The JDK
+    // images ship no unzip, and their tar (Ubuntu 26.04) fails with "Function not implemented"
+    // under older Docker seccomp profiles (such as AWS CodeBuild's), so unzip is installed.
+    let setup = if wrapper && tool == Tool::Maven {
+        notes.push("Maven wrapper: unzip is installed to unpack Maven.".into());
+        vec![crate::util::apt(&["unzip"])]
+    } else {
+        Vec::new()
+    };
     if spring {
         notes.push("Spring Boot: server.port follows PORT.".into());
     }
@@ -129,7 +138,7 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         .into(),
         env: BTreeMap::new(),
         tools: Vec::new(),
-        setup: Vec::new(),
+        setup,
         install: Step::none(),
         build: Some(build),
         runtime_env: BTreeMap::new(),
@@ -248,6 +257,9 @@ mod tests {
                 .command
                 .starts_with("chmod +x mvnw && ./mvnw -B -DskipTests package && jar=")
         );
+        // unzip, so the wrapper never unpacks Maven with tar.
+        assert_eq!(pl.setup.len(), 1);
+        assert!(pl.setup[0].contains("install -y --no-install-recommends unzip"));
         assert_eq!(
             pl.runtime_stage.unwrap().base_image,
             "eclipse-temurin:17-jre"
