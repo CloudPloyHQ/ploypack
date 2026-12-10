@@ -110,8 +110,8 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     let build_cmd = match &opts.build_command {
         Some(b) => b.trim().to_owned(),
         None if assets => {
-            notes.push("Phoenix: assets.deploy, then a Mix release.".into());
-            "mix assets.deploy && mix release".into()
+            notes.push("Phoenix: compile, assets.deploy, then a Mix release.".into());
+            "mix compile && mix assets.deploy && mix release".into()
         }
         None => {
             notes.push("Builds a Mix release.".into());
@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(pl.install.copy, ["mix.exs", "mix.lock", "config/"]);
         assert_eq!(
             pl.build.unwrap().command,
-            "mix assets.deploy && mix release"
+            "mix compile && mix assets.deploy && mix release"
         );
         assert_eq!(pl.start, "/app/_build/prod/rel/hello/bin/hello start");
         assert_eq!(pl.runtime_env["PHX_SERVER"], "true");
