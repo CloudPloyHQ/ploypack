@@ -226,10 +226,13 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
             format!("python manage.py runserver {bind}")
         };
         // An app with a database driver gets its migrations applied before it serves (as
-        // Railpack does), so a newly linked database has its tables.
+        // Railpack does), so a newly linked database has its tables. A failed migrate (no
+        // database reachable yet) is logged and the app still starts.
         if DJANGO_DB_DRIVERS.iter().any(|d| deps.has(d)) {
-            notes.push("Django: migrations run before the app starts (manage.py migrate).".into());
-            format!("python manage.py migrate --noinput && exec {serve}")
+            notes.push("Django: migrations run before the app starts (manage.py migrate); a failed migrate is logged and the app still starts.".into());
+            format!(
+                "python manage.py migrate --noinput || echo \"ploypack: manage.py migrate failed; starting the app anyway.\" >&2; exec {serve}"
+            )
         } else {
             serve
         }
@@ -532,7 +535,7 @@ mod tests {
         let pl = p(&s);
         assert_eq!(
             pl.start,
-            "python manage.py migrate --noinput && exec gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000}"
+            "python manage.py migrate --noinput || echo \"ploypack: manage.py migrate failed; starting the app anyway.\" >&2; exec gunicorn config.wsgi --bind 0.0.0.0:${PORT:-8000}"
         );
         assert!(pl.setup[0].contains("build-essential libpq-dev"));
         // No database driver: no migrate step.
