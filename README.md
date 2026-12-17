@@ -96,7 +96,9 @@ Compiled languages (Go, Rust, Java, .NET) build in one stage and run in a smalle
    while only source changes. Workspaces, install scripts and local dependencies copy the whole
    app first.
 4. **Build:** the `build` script, if there is one, with `NODE_ENV=production`.
-5. **Start:** the `start` script, else `next start` for Next.js, the Nitro server for Nuxt,
+5. **Start:** for Next.js with `output: "standalone"` (and no start script other than
+   `next start`), `node .next/standalone/server.js` with `.next/static` and `public` copied
+   beside it. Else the `start` script, else `next start` for Next.js, the Nitro server for Nuxt,
    `main` from `package.json`, or a common entry file (`server.js`, `index.js`, ...).
 
 ## Develop

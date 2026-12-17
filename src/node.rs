@@ -340,7 +340,20 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
     if dev_start {
         notes.push("The \"start\" script runs a development server, so it is not used.".into());
     }
-    let next_export = next && next_export(src);
+    let next_export = next && next_output(src, "export");
+    let standalone = next
+        && chosen.is_none()
+        && build.is_some()
+        && start_script
+            .is_none_or(|s| dev_start || s.split_whitespace().take(2).eq(["next", "start"]))
+        && next_output(src, "standalone");
+    let build = match build {
+        Some(mut b) if standalone => {
+            b.command.push_str(" && cp -r .next/static .next/standalone/.next/static && if [ -d public ]; then cp -r public .next/standalone/public; fi");
+            Some(b)
+        }
+        b => b,
+    };
     // Frameworks whose build is a server, not a folder of files.
     let nitro = has_dep("nitro") || has_dep("nitropack");
     let ssr = next
@@ -361,6 +374,9 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
         c
     } else if spa_out.is_some() {
         String::new()
+    } else if standalone {
+        notes.push("Next.js standalone output: starts .next/standalone/server.js.".into());
+        format!("{runner} .next/standalone/server.js")
     } else if start_script.is_some() && !dev_start {
         notes.push("Start runs the \"start\" script.".into());
         m.pm.run("start")
@@ -399,6 +415,9 @@ pub fn plan(src: &dyn Source, opts: &Options) -> Result<Option<Plan>, Error> {
 
     let mut runtime_env = BTreeMap::new();
     runtime_env.insert("NODE_ENV".into(), "production".into());
+    if standalone {
+        runtime_env.insert("HOSTNAME".into(), "0.0.0.0".into());
+    }
 
     let mut ignore = vec![".git".to_owned(), "node_modules".to_owned()];
     if next {
@@ -572,8 +591,9 @@ fn is_dev_server(cmd: &str) -> bool {
     }
 }
 
-/// `output: 'export'` in the Next.js config: a static export in `out/`.
-fn next_export(src: &dyn Source) -> bool {
+/// `output: '<kind>'` in the Next.js config: `export` is a static export in `out/`,
+/// `standalone` a self-contained server in `.next/standalone/`.
+fn next_output(src: &dyn Source, kind: &str) -> bool {
     [
         "next.config.js",
         "next.config.mjs",
@@ -584,7 +604,7 @@ fn next_export(src: &dyn Source) -> bool {
     .filter_map(|f| src.read(f))
     .any(|c| {
         let c: String = c.chars().filter(|c| !c.is_whitespace()).collect();
-        c.contains("output:'export'") || c.contains("output:\"export\"")
+        c.contains(&format!("output:'{kind}'")) || c.contains(&format!("output:\"{kind}\""))
     })
 }
 
@@ -1028,6 +1048,41 @@ mod tests {
             r#"{"scripts":{"build":"next build"},"dependencies":{"next":"15"}}"#,
         );
         assert_eq!(p(&s).start, "npx --no-install next start");
+    }
+
+    #[test]
+    fn next_standalone_runs_the_standalone_server() {
+        let s = MemSource::new()
+            .file(
+                "package.json",
+                r#"{"scripts":{"build":"next build","start":"next start -p $PORT"},"dependencies":{"next":"15"}}"#,
+            )
+            .file(
+                "next.config.ts",
+                "const nextConfig = {\n  output: \"standalone\",\n};\nexport default nextConfig;\n",
+            );
+        let pl = p(&s);
+        assert_eq!(pl.start, "node .next/standalone/server.js");
+        assert_eq!(
+            pl.build.as_ref().unwrap().command,
+            "npm run build && cp -r .next/static .next/standalone/.next/static && if [ -d public ]; then cp -r public .next/standalone/public; fi"
+        );
+        assert_eq!(pl.runtime_env["HOSTNAME"], "0.0.0.0");
+        assert!(
+            pl.notes.contains(
+                &"Next.js standalone output: starts .next/standalone/server.js.".to_owned()
+            )
+        );
+        let custom = MemSource::new()
+            .file(
+                "package.json",
+                r#"{"scripts":{"build":"next build","start":"node server.js"},"dependencies":{"next":"15"}}"#,
+            )
+            .file("next.config.js", "module.exports = { output: 'standalone' }");
+        let pl = p(&custom);
+        assert_eq!(pl.start, "npm run start");
+        assert_eq!(pl.build.as_ref().unwrap().command, "npm run build");
+        assert_eq!(pl.runtime_env.get("HOSTNAME"), None);
     }
 
     #[test]
